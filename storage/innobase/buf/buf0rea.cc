@@ -132,7 +132,8 @@ ulint buf_read_page_low(dberr_t *err, bool sync, ulint type, ulint mode,
   }
 
   if (*err != DB_SUCCESS) {
-    if (IORequest::ignore_missing(type) || *err == DB_TABLESPACE_DELETED) {
+    if (IORequest::ignore_missing(type) || *err == DB_TABLESPACE_DELETED ||
+        *err == DB_PAGE_VERSION_UNAVAILABLE) {
       buf_read_page_handle_error(bpage);
       return (0);
     }
@@ -285,12 +286,12 @@ read_ahead:
   return (count);
 }
 
-bool buf_read_page(const page_id_t &page_id, const page_size_t &page_size) {
-  ulint count;
+dberr_t buf_read_page_with_error(const page_id_t &page_id,
+                                 const page_size_t &page_size) {
   dberr_t err;
 
-  count = buf_read_page_low(&err, true, 0, BUF_READ_ANY_PAGE, page_id,
-                            page_size, false);
+  const ulint count = buf_read_page_low(&err, true, 0, BUF_READ_ANY_PAGE,
+                                        page_id, page_size, false);
 
   srv_stats.buf_pool_reads.add(count);
 
@@ -302,7 +303,15 @@ bool buf_read_page(const page_id_t &page_id, const page_size_t &page_size) {
   /* Increment number of I/O operations used for LRU policy. */
   buf_LRU_stat_inc_io();
 
-  return (count > 0);
+  if (count > 0) {
+    return (DB_SUCCESS);
+  }
+
+  return (err == DB_SUCCESS ? DB_ERROR : err);
+}
+
+bool buf_read_page(const page_id_t &page_id, const page_size_t &page_size) {
+  return (buf_read_page_with_error(page_id, page_size) == DB_SUCCESS);
 }
 
 bool buf_read_page_background(const page_id_t &page_id,

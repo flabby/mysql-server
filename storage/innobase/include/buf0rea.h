@@ -68,6 +68,13 @@ released by the i/o-handler thread.
 @return true if page has been read in, false in case of failure */
 bool buf_read_page(const page_id_t &page_id, const page_size_t &page_size);
 
+/** High-level foreground page read with explicit error propagation.
+@param[in]      page_id         page id
+@param[in]      page_size       page size
+@return DB_SUCCESS if the page has been read, otherwise the read error */
+dberr_t buf_read_page_with_error(const page_id_t &page_id,
+                                 const page_size_t &page_size);
+
 /** High-level function which reads a page asynchronously from a file to the
 buffer buf_pool if it is not already there. Sets the io_fix flag and sets
 an exclusive lock on the buffer frame. The flag is cleared and the x-lock
