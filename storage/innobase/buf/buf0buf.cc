@@ -3630,7 +3630,7 @@ struct Buf_fetch {
   buf_block_t *is_on_watch();
 
   /** Initiate a read request from persistent store. */
-  void read_page();
+  dberr_t read_page();
 
   dberr_t zip_page_handler(buf_block_t *&fix_block);
 
@@ -3678,6 +3678,8 @@ struct Buf_fetch {
   bool m_dirty_with_no_latch{};
   /** Number of retries before giving up. */
   size_t m_retries{};
+  /** Last page fetch error for error-aware callers. */
+  dberr_t m_err{DB_SUCCESS};
   /** Buffer pool to fetch from. */
   buf_pool_t *m_buf_pool{};
   /** Hash table lock. */
@@ -3731,7 +3733,13 @@ dberr_t Buf_fetch_normal::get(buf_block_t *&block) noexcept {
     }
 
     /* Page not in buf_pool: needs to be read from file */
-    read_page();
+    const dberr_t err = read_page();
+    if (err == DB_FAIL) {
+      continue;
+    }
+    if (err != DB_SUCCESS) {
+      return err;
+    }
   }
 
   return DB_SUCCESS;
@@ -3805,7 +3813,13 @@ dberr_t Buf_fetch_other::get(buf_block_t *&block) noexcept {
     }
 
     /* Page not in buf_pool: needs to be read from file */
-    read_page();
+    const dberr_t err = read_page();
+    if (err == DB_FAIL) {
+      continue;
+    }
+    if (err != DB_SUCCESS) {
+      return err;
+    }
   }
 
   return (DB_SUCCESS);
@@ -4103,8 +4117,10 @@ dberr_t Buf_fetch<T>::check_state(buf_block_t *&block) {
 }
 
 template <typename T>
-void Buf_fetch<T>::read_page() {
-  if (buf_read_page(m_page_id, m_page_size)) {
+dberr_t Buf_fetch<T>::read_page() {
+  const dberr_t err = buf_read_page_with_error(m_page_id, m_page_size);
+
+  if (err == DB_SUCCESS) {
     /* Avoid doing read-ahead for parallel scans (well, at least currently this
     flag is used only during the parallel scans). This would cause unnecessary
     IO when the process is already being parallelized on higher level of
@@ -4113,29 +4129,40 @@ void Buf_fetch<T>::read_page() {
       buf_read_ahead_random(m_page_id, m_page_size, ibuf_inside(m_mtr));
     }
     m_retries = 0;
-  } else if (m_retries < BUF_PAGE_READ_MAX_RETRIES) {
+    return (DB_SUCCESS);
+  }
+
+  if (err == DB_PAGE_VERSION_UNAVAILABLE) {
+    m_err = err;
+    return (err);
+  }
+
+  if (m_retries < BUF_PAGE_READ_MAX_RETRIES) {
     ++m_retries;
 
     DBUG_EXECUTE_IF("innodb_page_corruption_retries",
                     m_retries = BUF_PAGE_READ_MAX_RETRIES;);
-  } else {
-    ib::fatal(UT_LOCATION_HERE, ER_IB_MSG_74)
-        << "Unable to read page " << m_page_id << " into the buffer pool after "
-        << BUF_PAGE_READ_MAX_RETRIES
-        << " attempts. The most probable cause of this error may"
-           " be that the table has been corrupted. Or, the table was"
-           " compressed with with an algorithm that is not supported by "
-           "this"
-           " instance. If it is not a decompress failure, you can try to "
-           "fix"
-           " this problem by using innodb_force_recovery. Please "
-           "see " REFMAN " for more details. Aborting...";
+    return (DB_FAIL);
   }
+
+  ib::fatal(UT_LOCATION_HERE, ER_IB_MSG_74)
+      << "Unable to read page " << m_page_id << " into the buffer pool after "
+      << BUF_PAGE_READ_MAX_RETRIES
+      << " attempts. The most probable cause of this error may"
+         " be that the table has been corrupted. Or, the table was"
+         " compressed with with an algorithm that is not supported by "
+         "this"
+         " instance. If it is not a decompress failure, you can try to "
+         "fix"
+         " this problem by using innodb_force_recovery. Please "
+         "see " REFMAN " for more details. Aborting...";
 
 #if defined UNIV_DEBUG || defined UNIV_BUF_DEBUG
   ut_ad(fsp_skip_sanity_check(m_page_id.space()) || ++buf_dbg_counter % 5771 ||
         buf_validate());
 #endif /* UNIV_DEBUG || UNIV_BUF_DEBUG */
+
+  return (DB_ERROR);
 }
 
 template <typename T>
@@ -4285,9 +4312,17 @@ buf_block_t *Buf_fetch<T>::single_page() {
   Counter::inc(m_buf_pool->stat.m_n_page_gets, m_page_id.page_no());
 
   for (;;) {
-    if (static_cast<T *>(this)->get(block) == DB_NOT_FOUND) {
+    const dberr_t err = static_cast<T *>(this)->get(block);
+
+    if (err == DB_NOT_FOUND) {
       return (nullptr);
     }
+
+    if (err != DB_SUCCESS) {
+      m_err = err;
+      return (nullptr);
+    }
+
     ut_a(!block->page.was_stale());
 
     if (is_optimistic()) {
@@ -4429,11 +4464,17 @@ buf_block_t *Buf_fetch<T>::single_page() {
   return (block);
 }
 
-buf_block_t *buf_page_get_gen(const page_id_t &page_id,
-                              const page_size_t &page_size, ulint rw_latch,
-                              buf_block_t *guess, Page_fetch mode,
-                              ut::Location location, mtr_t *mtr,
-                              bool dirty_with_no_latch) {
+static buf_block_t *buf_page_get_gen_impl(const page_id_t &page_id,
+                                          const page_size_t &page_size,
+                                          ulint rw_latch, buf_block_t *guess,
+                                          Page_fetch mode,
+                                          ut::Location location, mtr_t *mtr,
+                                          dberr_t *err,
+                                          bool dirty_with_no_latch) {
+  if (err != nullptr) {
+    *err = DB_SUCCESS;
+  }
+
 #ifdef UNIV_DEBUG
   ut_ad(mtr->is_active());
 
@@ -4478,7 +4519,13 @@ buf_block_t *buf_page_get_gen(const page_id_t &page_id,
     fetch.m_mtr = mtr;
     fetch.m_dirty_with_no_latch = dirty_with_no_latch;
 
-    return (fetch.single_page());
+    buf_block_t *block = fetch.single_page();
+
+    if (block == nullptr && err != nullptr && fetch.m_err != DB_SUCCESS) {
+      *err = fetch.m_err;
+    }
+
+    return (block);
 
   } else {
     Buf_fetch_other fetch(page_id, page_size);
@@ -4491,8 +4538,37 @@ buf_block_t *buf_page_get_gen(const page_id_t &page_id,
     fetch.m_mtr = mtr;
     fetch.m_dirty_with_no_latch = dirty_with_no_latch;
 
-    return (fetch.single_page());
+    buf_block_t *block = fetch.single_page();
+
+    if (block == nullptr && err != nullptr && fetch.m_err != DB_SUCCESS) {
+      *err = fetch.m_err;
+    }
+
+    return (block);
   }
+}
+
+buf_block_t *buf_page_get_gen(const page_id_t &page_id,
+                              const page_size_t &page_size, ulint rw_latch,
+                              buf_block_t *guess, Page_fetch mode,
+                              ut::Location location, mtr_t *mtr,
+                              bool dirty_with_no_latch) {
+  return (buf_page_get_gen_impl(page_id, page_size, rw_latch, guess, mode,
+                                location, mtr, nullptr,
+                                dirty_with_no_latch));
+}
+
+buf_block_t *buf_page_get_gen_with_error(const page_id_t &page_id,
+                                         const page_size_t &page_size,
+                                         ulint rw_latch, buf_block_t *guess,
+                                         Page_fetch mode,
+                                         ut::Location location, mtr_t *mtr,
+                                         dberr_t *err,
+                                         bool dirty_with_no_latch) {
+  ut_a(err != nullptr);
+  return (buf_page_get_gen_impl(page_id, page_size, rw_latch, guess, mode,
+                                location, mtr, err,
+                                dirty_with_no_latch));
 }
 
 bool buf_page_optimistic_get(ulint rw_latch, buf_block_t *block,
