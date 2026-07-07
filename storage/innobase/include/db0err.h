@@ -168,6 +168,8 @@ enum dberr_t {
   DB_IO_NO_ENCRYPT_TABLESPACE,
   /** Partial IO request failed */
   DB_IO_PARTIAL_FAILED,
+  /** Storage cannot serve the requested page version. */
+  DB_PAGE_VERSION_UNAVAILABLE,
   /** Transaction was forced to rollback by a higher priority transaction */
   DB_FORCED_ABORT,
   /** Table/clustered index is corrupted */

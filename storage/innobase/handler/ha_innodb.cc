@@ -2161,6 +2161,9 @@ int convert_error_code_to_mysql(dberr_t error, uint32_t flags, THD *thd) {
 
       return (HA_ERR_LOCK_DEADLOCK);
 
+    case DB_PAGE_VERSION_UNAVAILABLE:
+      return (HA_ERR_LOCK_WAIT_TIMEOUT);
+
     case DB_LOCK_WAIT_TIMEOUT:
       /* Starting from 5.0.13, we let MySQL just roll back the
       latest SQL statement in a lock wait timeout. Previously, we
