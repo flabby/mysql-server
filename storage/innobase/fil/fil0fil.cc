@@ -7620,6 +7620,21 @@ dberr_t Fil_shard::do_io(const IORequest &type, bool sync,
     ut_ad(type.get_original_size() == 0);
     srv_stats.data_read.add(len);
 
+#ifdef UNIV_DEBUG
+    DBUG_EXECUTE_IF("innodb_page_version_unavailable_once", {
+      if (sync) {
+        DBUG_SET("-d,innodb_page_version_unavailable_once");
+        return DB_PAGE_VERSION_UNAVAILABLE;
+      }
+    });
+
+    DBUG_EXECUTE_IF("innodb_page_version_unavailable_always", {
+      if (sync) {
+        return DB_PAGE_VERSION_UNAVAILABLE;
+      }
+    });
+#endif /* UNIV_DEBUG */
+
     if (aio_mode == AIO_mode::NORMAL && !recv_no_ibuf_operations &&
         ibuf_page(page_id, page_size, UT_LOCATION_HERE, nullptr)) {
       /* Reduce probability of deadlock bugs
