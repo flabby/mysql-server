@@ -33,6 +33,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #include <mysql/service_thd_wait.h>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <stddef.h>
 #include <thread>
@@ -50,6 +51,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "my_dbug.h"
 
 #include "os0file.h"
+#include "srv0mon.h"
 #include "srv0srv.h"
 #include "srv0start.h"
 #include "trx0sys.h"
@@ -73,6 +75,9 @@ static constexpr std::array<std::chrono::milliseconds, 4>
     BUF_PAGE_VERSION_UNAVAILABLE_RETRY_DELAYS{
         std::chrono::milliseconds{10}, std::chrono::milliseconds{20},
         std::chrono::milliseconds{50}, std::chrono::milliseconds{100}};
+
+static std::atomic<std::chrono::steady_clock::rep>
+    buf_page_version_unavailable_last_log{0};
 
 ulint buf_read_page_low(dberr_t *err, bool sync, ulint type, ulint mode,
                         const page_id_t &page_id, const page_size_t &page_size,
@@ -313,6 +318,30 @@ static std::chrono::milliseconds buf_page_version_unavailable_delay(
   return (delay);
 }
 
+static void buf_page_version_unavailable_log_final(
+    const page_id_t &page_id, std::chrono::milliseconds waited) {
+  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+  auto expected =
+      buf_page_version_unavailable_last_log.load(std::memory_order_relaxed);
+  const auto min_interval =
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+          std::chrono::seconds{10})
+          .count();
+
+  if (now - expected < min_interval) {
+    return;
+  }
+
+  if (!buf_page_version_unavailable_last_log.compare_exchange_strong(
+          expected, now, std::memory_order_relaxed)) {
+    return;
+  }
+
+  ib::warn() << "Storage cannot serve requested page version for page "
+             << page_id << " after waiting " << waited.count()
+             << " ms; returning retryable SQL error";
+}
+
 dberr_t buf_read_page_with_error(const page_id_t &page_id,
                                  const page_size_t &page_size) {
   const auto start = std::chrono::steady_clock::now();
@@ -342,10 +371,13 @@ dberr_t buf_read_page_with_error(const page_id_t &page_id,
       return (err == DB_SUCCESS ? DB_ERROR : err);
     }
 
+    MONITOR_ATOMIC_INC(MONITOR_PAGE_VERSION_UNAVAILABLE);
+
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start);
 
     if (elapsed >= BUF_PAGE_VERSION_UNAVAILABLE_RETRY_BUDGET) {
+      buf_page_version_unavailable_log_final(page_id, elapsed);
       return (err);
     }
 
@@ -357,6 +389,7 @@ dberr_t buf_read_page_with_error(const page_id_t &page_id,
     }
 
     ++attempt;
+    MONITOR_ATOMIC_INC(MONITOR_PAGE_VERSION_UNAVAILABLE_RETRIES);
     std::this_thread::sleep_for(delay);
   }
 }

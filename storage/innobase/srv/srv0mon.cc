@@ -584,6 +584,14 @@ static monitor_info_t innodb_counter_info[] = {
      static_cast<monitor_type_t>(MONITOR_MODULE | MONITOR_GROUP_MODULE),
      MONITOR_DEFAULT_START, MONITOR_MODULE_BUF_PAGE},
 
+    {"page_version_unavailable", "buffer_page_io",
+     "Storage page version unavailable read failures", MONITOR_NONE,
+     MONITOR_DEFAULT_START, MONITOR_PAGE_VERSION_UNAVAILABLE},
+
+    {"page_version_unavailable_retries", "buffer_page_io",
+     "Storage page version unavailable read retries", MONITOR_NONE,
+     MONITOR_DEFAULT_START, MONITOR_PAGE_VERSION_UNAVAILABLE_RETRIES},
+
     /* MONITOR_INDEX_LEAF_PAGE_READ */
     MONITOR_BUF_PAGE_READ("index_leaf", "Index Leaf", INDEX_LEAF),
 
