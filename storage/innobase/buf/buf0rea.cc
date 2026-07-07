@@ -32,7 +32,10 @@ this program; if not, write to the Free Software Foundation, Inc.,
  *******************************************************/
 
 #include <mysql/service_thd_wait.h>
+#include <array>
+#include <chrono>
 #include <stddef.h>
+#include <thread>
 
 #include "buf0buf.h"
 #include "buf0dblwr.h"
@@ -62,6 +65,14 @@ inline page_no_t BUF_READ_AHEAD_RANDOM_THRESHOLD(const buf_pool_t *b) {
 read-ahead is not done: this is to prevent flooding the buffer pool with
 i/o-fixed buffer blocks */
 static constexpr uint32_t BUF_READ_AHEAD_PEND_LIMIT = 2;
+
+static constexpr std::chrono::milliseconds
+    BUF_PAGE_VERSION_UNAVAILABLE_RETRY_BUDGET{300};
+
+static constexpr std::array<std::chrono::milliseconds, 4>
+    BUF_PAGE_VERSION_UNAVAILABLE_RETRY_DELAYS{
+        std::chrono::milliseconds{10}, std::chrono::milliseconds{20},
+        std::chrono::milliseconds{50}, std::chrono::milliseconds{100}};
 
 ulint buf_read_page_low(dberr_t *err, bool sync, ulint type, ulint mode,
                         const page_id_t &page_id, const page_size_t &page_size,
@@ -286,28 +297,68 @@ read_ahead:
   return (count);
 }
 
+static std::chrono::milliseconds buf_page_version_unavailable_delay(
+    size_t attempt, std::chrono::milliseconds remaining) {
+  std::chrono::milliseconds delay{
+      BUF_PAGE_VERSION_UNAVAILABLE_RETRY_DELAYS.back()};
+
+  if (attempt < BUF_PAGE_VERSION_UNAVAILABLE_RETRY_DELAYS.size()) {
+    delay = BUF_PAGE_VERSION_UNAVAILABLE_RETRY_DELAYS[attempt];
+  }
+
+  if (delay > remaining) {
+    delay = remaining;
+  }
+
+  return (delay);
+}
+
 dberr_t buf_read_page_with_error(const page_id_t &page_id,
                                  const page_size_t &page_size) {
-  dberr_t err;
+  const auto start = std::chrono::steady_clock::now();
+  size_t attempt = 0;
 
-  const ulint count = buf_read_page_low(&err, true, 0, BUF_READ_ANY_PAGE,
-                                        page_id, page_size, false);
+  for (;;) {
+    dberr_t err;
 
-  srv_stats.buf_pool_reads.add(count);
+    const ulint count = buf_read_page_low(&err, true, 0, BUF_READ_ANY_PAGE,
+                                          page_id, page_size, false);
 
-  if (err == DB_TABLESPACE_DELETED) {
-    ib::error(ER_IB_MSG_141) << "trying to read page " << page_id
-                             << " in nonexisting or being-dropped tablespace";
+    srv_stats.buf_pool_reads.add(count);
+
+    if (err == DB_TABLESPACE_DELETED) {
+      ib::error(ER_IB_MSG_141) << "trying to read page " << page_id
+                               << " in nonexisting or being-dropped tablespace";
+    }
+
+    /* Increment number of I/O operations used for LRU policy. */
+    buf_LRU_stat_inc_io();
+
+    if (count > 0) {
+      return (DB_SUCCESS);
+    }
+
+    if (err != DB_PAGE_VERSION_UNAVAILABLE) {
+      return (err == DB_SUCCESS ? DB_ERROR : err);
+    }
+
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+
+    if (elapsed >= BUF_PAGE_VERSION_UNAVAILABLE_RETRY_BUDGET) {
+      return (err);
+    }
+
+    const auto remaining = BUF_PAGE_VERSION_UNAVAILABLE_RETRY_BUDGET - elapsed;
+    const auto delay = buf_page_version_unavailable_delay(attempt, remaining);
+
+    if (delay.count() <= 0) {
+      return (err);
+    }
+
+    ++attempt;
+    std::this_thread::sleep_for(delay);
   }
-
-  /* Increment number of I/O operations used for LRU policy. */
-  buf_LRU_stat_inc_io();
-
-  if (count > 0) {
-    return (DB_SUCCESS);
-  }
-
-  return (err == DB_SUCCESS ? DB_ERROR : err);
 }
 
 bool buf_read_page(const page_id_t &page_id, const page_size_t &page_size) {
