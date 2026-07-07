@@ -332,6 +332,8 @@ const char *ut_strerr(dberr_t num) {
       return ("Index columns size too big");
     case DB_LOCK_WAIT_TIMEOUT:
       return ("Lock wait timeout");
+    case DB_PAGE_VERSION_UNAVAILABLE:
+      return ("Requested page version is unavailable");
     case DB_NO_REFERENCED_ROW:
       return ("Referenced key value not found");
     case DB_ROW_IS_REFERENCED:

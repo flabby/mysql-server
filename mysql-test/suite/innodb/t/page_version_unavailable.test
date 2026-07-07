@@ -1,0 +1,31 @@
+--source include/have_debug.inc
+--source include/have_innodb.inc
+
+CREATE TABLE t_page_version_unavailable (
+  id INT PRIMARY KEY,
+  c INT NOT NULL,
+  pad CHAR(100) NOT NULL DEFAULT ''
+) ENGINE=InnoDB;
+
+INSERT INTO t_page_version_unavailable VALUES
+  (1, 10, REPEAT('a', 100)),
+  (2, 20, REPEAT('b', 100));
+
+SELECT id, c FROM t_page_version_unavailable WHERE id = 1;
+
+--source include/restart_mysqld_no_echo.inc
+
+SET SESSION debug = '+d,innodb_page_version_unavailable_always';
+--error ER_LOCK_WAIT_TIMEOUT
+SELECT id, c FROM t_page_version_unavailable WHERE id = 1;
+SET SESSION debug = '-d,innodb_page_version_unavailable_always';
+
+SELECT id, c FROM t_page_version_unavailable WHERE id = 1;
+
+--source include/restart_mysqld_no_echo.inc
+
+SET SESSION debug = '+d,innodb_page_version_unavailable_once';
+SELECT id, c FROM t_page_version_unavailable WHERE id = 2;
+SET SESSION debug = '-d,innodb_page_version_unavailable_once';
+
+DROP TABLE t_page_version_unavailable;
