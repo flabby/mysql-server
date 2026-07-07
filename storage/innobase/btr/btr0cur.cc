@@ -682,6 +682,7 @@ void btr_cur_search_to_nth_level(
   bool rtree_parent_modified = false;
   bool mbr_adj = false;
   bool found = false;
+  dberr_t page_err = DB_SUCCESS;
 
   DBUG_TRACE;
 
@@ -766,6 +767,7 @@ void btr_cur_search_to_nth_level(
 
   cursor->flag = BTR_CUR_BINARY;
   cursor->index = index;
+  cursor->m_error = DB_SUCCESS;
 
 #ifdef UNIV_SEARCH_PERF_STAT
   info->n_searches++;
@@ -955,14 +957,20 @@ search_loop:
 retry_page_get:
   ut_ad(n_blocks < BTR_MAX_LEVELS);
   tree_savepoints[n_blocks] = mtr_set_savepoint(mtr);
-  block = buf_page_get_gen(
+  page_err = DB_SUCCESS;
+  block = buf_page_get_gen_with_error(
       page_id, page_size, rw_latch,
       (height == ULINT_UNDEFINED ? index->search_info->root_guess : nullptr),
-      fetch, {file, line}, mtr);
+      fetch, {file, line}, mtr, &page_err);
 
   tree_blocks[n_blocks] = block;
 
   if (block == nullptr) {
+    if (page_err == DB_PAGE_VERSION_UNAVAILABLE) {
+      cursor->m_error = page_err;
+      goto func_exit;
+    }
+
     /* This must be a search to perform an insert/delete
     mark/ delete; try using the insert/delete buffer */
 
@@ -1045,9 +1053,14 @@ retry_page_get:
       ut_ad(prev_n_blocks < leftmost_from_level);
 
       prev_tree_savepoints[prev_n_blocks] = mtr_set_savepoint(mtr);
-      get_block =
-          buf_page_get_gen(page_id_t(page_id.space(), left_page_no), page_size,
-                           rw_latch, nullptr, fetch, {file, line}, mtr);
+      page_err = DB_SUCCESS;
+      get_block = buf_page_get_gen_with_error(
+          page_id_t(page_id.space(), left_page_no), page_size, rw_latch,
+          nullptr, fetch, {file, line}, mtr, &page_err);
+      if (get_block == nullptr && page_err == DB_PAGE_VERSION_UNAVAILABLE) {
+        cursor->m_error = page_err;
+        goto func_exit;
+      }
       prev_tree_blocks[prev_n_blocks] = get_block;
       prev_n_blocks++;
 
@@ -1061,8 +1074,13 @@ retry_page_get:
                                    tree_blocks[n_blocks]);
 
     tree_savepoints[n_blocks] = mtr_set_savepoint(mtr);
-    block = buf_page_get_gen(page_id, page_size, rw_latch, nullptr, fetch,
-                             {file, line}, mtr);
+    page_err = DB_SUCCESS;
+    block = buf_page_get_gen_with_error(page_id, page_size, rw_latch, nullptr,
+                                        fetch, {file, line}, mtr, &page_err);
+    if (block == nullptr && page_err == DB_PAGE_VERSION_UNAVAILABLE) {
+      cursor->m_error = page_err;
+      goto func_exit;
+    }
     tree_blocks[n_blocks] = block;
   }
 

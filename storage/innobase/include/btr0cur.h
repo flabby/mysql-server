@@ -737,6 +737,8 @@ struct btr_cur_t {
 
   /** If cursor is used in a scan or simple page fetch. */
   Page_fetch m_fetch_mode{Page_fetch::NORMAL};
+  /** Error from the last tree search. */
+  dberr_t m_error{DB_SUCCESS};
 };
 
 /** The following function is used to set the deleted bit of a record.

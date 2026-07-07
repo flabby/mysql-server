@@ -4899,6 +4899,11 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
     pcur->open_no_init(index, search_tuple, mode, BTR_SEARCH_LEAF, 0, &mtr,
                        UT_LOCATION_HERE);
 
+    if (pcur->get_btr_cur()->m_error != DB_SUCCESS) {
+      err = pcur->get_btr_cur()->m_error;
+      goto func_exit;
+    }
+
     pcur->m_trx_if_known = trx;
 
     rec = pcur->get_rec();
