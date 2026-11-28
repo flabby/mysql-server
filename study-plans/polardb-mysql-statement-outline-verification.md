@@ -7,7 +7,6 @@
 | `mysql.help_topic` | `p → h` | `h → p`，`using_outline=4`，`HIT=1`，`OVERFLOW=0` | 连接顺序改变 |
 | `performance_schema.threads` | Hash Join | Nested Loop Join，`using_outline=3`，`HIT=2`，`OVERFLOW=0` | 连接算法改变 |
 | `information_schema.TABLES` | 外层 `p → i` | 外层 `i → p`，`using_outline=4` | 外层连接顺序改变 |
-| `sys.schema_table_statistics` | 外层 `s → p` | 仍为 `s → p`，`HIT=2`，`OVERFLOW=0` | 规则命中，计划变更尚未证实 |
 
 规则 ID 来自各轮独立测试。Information Schema 用例的 `i` 是读取系统视图的派生表，验证范围为外层连接。
 
@@ -91,31 +90,6 @@ EXPLAIN FORMAT=JSON
 SELECT i.TABLE_NAME, p.id
 FROM (SELECT TABLE_NAME FROM information_schema.TABLES LIMIT 100) AS i
 CROSS JOIN ccl_probe AS p;
-```
-
-## 4. sys 系统视图
-
-以下是规则命中用例。基线和注入 Hint 后均为 `s → p`。
-
-```sql
-EXPLAIN FORMAT=JSON
-SELECT s.table_name, p.id
-FROM sys.schema_table_statistics AS s CROSS JOIN ccl_probe AS p;
-
-CALL dbms_outln.add_optimizer_outline(
-  'polardb_feature_poc',
-  '/*+ JOIN_ORDER(s, p) */',
-  'SELECT s.table_name, p.id FROM sys.schema_table_statistics AS s CROSS JOIN ccl_probe AS p'
-);
-
-CALL dbms_outln.preview_outline(
-  'polardb_feature_poc',
-  'SELECT s.table_name, p.id FROM sys.schema_table_statistics AS s CROSS JOIN ccl_probe AS p'
-);
-
-EXPLAIN FORMAT=JSON
-SELECT s.table_name, p.id
-FROM sys.schema_table_statistics AS s CROSS JOIN ccl_probe AS p;
 ```
 
 ## 查看和清理规则
